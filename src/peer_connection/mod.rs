@@ -57,7 +57,7 @@ use log::error;
 use std::collections::{HashMap, HashSet};
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::data_channel::{DataChannel, DataChannelEvent, DataChannelImpl};
 use crate::media_stream::{track_local::TrackLocal, track_remote::TrackRemote};
@@ -190,6 +190,7 @@ where
     tcp_addrs: Vec<A>,
     dedicated_reactor_pool_size: usize,
     data_channel_send_buffer_limit: usize,
+    turn_allocation_refresh_interval_cap: Option<Duration>,
     /// Held rather than forwarded immediately, so [`build`](Self::build) can resolve the crypto
     /// provider and inject it before the core connection is constructed — see there for why.
     setting_engine: SettingEngine,
@@ -204,6 +205,7 @@ impl<A: ToSocketAddrs> Default for PeerConnectionBuilder<A, NoopInterceptor> {
             udp_addrs: vec![],
             tcp_addrs: vec![],
             dedicated_reactor_pool_size: 0,
+            turn_allocation_refresh_interval_cap: None,
             setting_engine: SettingEngine::default(),
             // `usize::MAX` = unbounded: no send back-pressure unless the application
             // opts in via `with_data_channel_send_buffer_limit`. This keeps `send`/
@@ -263,6 +265,7 @@ where
             tcp_addrs: self.tcp_addrs,
             dedicated_reactor_pool_size: self.dedicated_reactor_pool_size,
             data_channel_send_buffer_limit: self.data_channel_send_buffer_limit,
+            turn_allocation_refresh_interval_cap: self.turn_allocation_refresh_interval_cap,
             setting_engine: self.setting_engine,
         }
     }
@@ -308,6 +311,16 @@ where
     /// resident memory against per-connection isolation for your workload.
     pub fn with_dedicated_reactor_pool_size(mut self, dedicated_reactor_pool_size: usize) -> Self {
         self.dedicated_reactor_pool_size = dedicated_reactor_pool_size;
+        self
+    }
+
+    /// Caps the interval between TURN allocation Refresh requests.
+    ///
+    /// By default, TURN allocations are refreshed at half the lifetime advertised by the server.
+    /// A shorter cap can keep an otherwise idle client-to-server NAT mapping active. Values below
+    /// one second are rounded up by the TURN client.
+    pub fn with_turn_allocation_refresh_interval_cap(mut self, cap: Duration) -> Self {
+        self.turn_allocation_refresh_interval_cap = Some(cap);
         self
     }
 
@@ -389,6 +402,7 @@ where
             self.tcp_addrs,
             self.dedicated_reactor_pool_size,
             data_channel_send_buffer_limit,
+            self.turn_allocation_refresh_interval_cap,
             crypto_provider,
         )
         .await
@@ -660,6 +674,7 @@ where
         tcp_addrs: Vec<A>,
         dedicated_reactor_pool_size: usize,
         data_channel_send_buffer_limit: usize,
+        turn_allocation_refresh_interval_cap: Option<Duration>,
         crypto_provider: Arc<dyn crypto::RTCCryptoProvider>,
     ) -> Result<Self> {
         // Bind the std sockets up front (synchronous, and needed to compute the
@@ -733,6 +748,7 @@ where
             ice_servers,
             ice_gather_policy,
             Arc::clone(&runtime),
+            turn_allocation_refresh_interval_cap,
             crypto_provider,
         );
 
